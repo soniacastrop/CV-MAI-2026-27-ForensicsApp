@@ -40,6 +40,7 @@ from .yolo_detection import (
     YoloBloodCellTool,
     YoloPretrainedTool,
 )
+from .unet_segmentation import UNetInsightTool, UNetSegmentTool, UNetTrainTool
 
 
 def build_tool_registry() -> ToolRegistry:
@@ -81,6 +82,9 @@ def build_tool_registry() -> ToolRegistry:
             YoloBloodCellTool(),
             CellCountTool(),
             YoloActivationMapTool(),
+            UNetTrainTool(),
+            UNetSegmentTool(),
+            UNetInsightTool(),
         ]
     )
 
