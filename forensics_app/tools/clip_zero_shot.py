@@ -15,7 +15,8 @@ from PIL import Image, UnidentifiedImageError
 from forensics_app.core import ImageDocument
 from .base import ForensicsTool, ToolResult
 from .cnn_classification import DEFAULT_SAMPLE_IMG_DIR, IMAGE_FILETYPES, PROJECT_ROOT
-from .eigenfaces import figure_to_image
+from .dialog_fields import read_number, spin_row
+from .eigenfaces import figure_to_image, grid_shape
 from .progress import ProgressPopup
 
 CATEGORY = "Set 10: Vision-Language (CLIP)"
@@ -471,10 +472,512 @@ class ClipZeroShotTool(ForensicsTool):
         )
 
 
+# ---------------------------------------------------------------- Extra 1: Text-to-Image Search (§1.4)
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
+TOP_K_RANGE = (1, 12)
+MAX_GALLERY_RANGE = (1, 500)
+GRID_SIZE_RANGE = (2, 7)
+CROP_SCALE_RANGE = (0.30, 0.85)
+
+# Cache gallery embeddings by (folder, model_name, max_images) so repeated text queries are instant.
+_GALLERY_CACHE: dict[tuple[str, str, int], tuple[list[Path], np.ndarray]] = {}
+
+
+@dataclass(frozen=True)
+class ClipTextSearchSettings:
+    folder: str
+    query: str
+    top_k: int = 4
+    max_images: int = 100
+    model_name: str = DEFAULT_CLIP_MODEL
+
+
+def list_gallery_images(folder: Path, max_images: int = 100) -> list[Path]:
+    """Return sorted image files inside ``folder`` (capped at ``max_images``)."""
+    paths = sorted(
+        (p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS),
+        key=lambda p: p.name.lower(),
+    )
+    return paths[:max_images] if max_images > 0 else paths
+
+
+def rank_gallery(
+    query_emb: np.ndarray,
+    gallery_emb: np.ndarray,
+    paths: list[Path],
+    top_k: int = 4,
+) -> list[tuple[Path, float]]:
+    """Rank ``paths`` by descending cosine similarity to ``query_emb``."""
+    q = np.asarray(query_emb, dtype=np.float64).reshape(1, -1)
+    g = np.asarray(gallery_emb, dtype=np.float64)
+    q = q / np.maximum(np.linalg.norm(q, axis=-1, keepdims=True), 1e-12)
+    g = g / np.maximum(np.linalg.norm(g, axis=-1, keepdims=True), 1e-12)
+    sims = (q @ g.T)[0]
+    order = np.argsort(-sims)[: min(top_k, len(paths))]
+    return [(paths[int(i)], float(sims[int(i)])) for i in order]
+
+
+def embed_folder_gallery(
+    folder: Path,
+    model: Any,
+    processor: Any,
+    device: str,
+    *,
+    model_name: str = DEFAULT_CLIP_MODEL,
+    max_images: int = 100,
+    batch_size: int = 16,
+    use_cache: bool = True,
+) -> tuple[list[Path], np.ndarray]:
+    """Load & embed images in ``folder`` (cached by folder, model, and max_images)."""
+    key = (str(Path(folder).resolve()), model_name, int(max_images))
+    if use_cache and key in _GALLERY_CACHE:
+        return _GALLERY_CACHE[key]
+
+    paths = list_gallery_images(folder, max_images=max_images)
+    if not paths:
+        raise ValueError(f"No images found in {folder}.")
+
+    valid_paths: list[Path] = []
+    pil_batch: list[Image.Image] = []
+    emb_chunks: list[np.ndarray] = []
+
+    for path in paths:
+        try:
+            with Image.open(path) as opened:
+                img = opened.convert("RGB")
+        except (OSError, UnidentifiedImageError):
+            continue
+        valid_paths.append(path)
+        pil_batch.append(img)
+        if len(pil_batch) >= batch_size:
+            emb_chunks.append(embed_images(pil_batch, model, processor, device))
+            pil_batch.clear()
+    if pil_batch:
+        emb_chunks.append(embed_images(pil_batch, model, processor, device))
+
+    if not valid_paths:
+        raise ValueError(f"Could not open any valid images in {folder}.")
+
+    gallery_emb = np.concatenate(emb_chunks, axis=0)
+    if use_cache:
+        _GALLERY_CACHE[key] = (valid_paths, gallery_emb)
+    return valid_paths, gallery_emb
+
+
+def text_search_figure(ranked: list[tuple[Path, float]], query: str) -> Figure:
+    """Grid of Top-K matching images with cosine similarity scores (matches CLIP_playground §1.4)."""
+    k = len(ranked)
+    cols = min(k, 4)
+    rows, cols = grid_shape(k, columns=cols)
+    fig = Figure(figsize=(3.3 * cols, 3.3 * rows + 0.6), layout="constrained")
+    for idx, (path, sim) in enumerate(ranked, start=1):
+        ax = fig.add_subplot(rows, cols, idx)
+        with Image.open(path) as opened:
+            ax.imshow(np.asarray(opened.convert("RGB")))
+        ax.set_title(f"#{idx} {path.stem[:22]}\nsim = {sim:.3f}", fontsize=9.5, fontweight="bold")
+        ax.axis("off")
+    fig.suptitle(f'CLIP Text-to-Image Search — query: "{query}"', fontsize=11)
+    return fig
+
+
+class ClipTextSearchDialog(simpledialog.Dialog):
+    """Dialog for Set 10 extra: CLIP text-to-image retrieval across a folder."""
+
+    def __init__(self, parent: tk.Misc) -> None:
+        super().__init__(parent, title="CLIP text-to-image search (Set 10 extra)")
+
+    def body(self, master: tk.Frame) -> tk.Widget:
+        default_dir = str(DEFAULT_SAMPLE_IMG_DIR) if DEFAULT_SAMPLE_IMG_DIR.is_dir() else str(PROJECT_ROOT)
+        self.folder = tk.StringVar(value=default_dir)
+        self.query = tk.StringVar(value="a ship on blue water")
+        self.top_k = tk.StringVar(value="4")
+        self.max_images = tk.StringVar(value="100")
+        self.model_name = tk.StringVar(value=DEFAULT_CLIP_MODEL)
+
+        q_frame = ttk.LabelFrame(master, text="Natural-language search query")
+        q_frame.grid(row=0, column=0, columnspan=2, sticky="we", pady=(0, 6))
+        q_entry = ttk.Entry(q_frame, textvariable=self.query, width=54)
+        q_entry.grid(row=0, column=0, padx=6, pady=4, sticky="we")
+
+        f_frame = ttk.LabelFrame(master, text="Image folder to search")
+        f_frame.grid(row=1, column=0, columnspan=2, sticky="we", pady=(0, 6))
+        ttk.Entry(f_frame, textvariable=self.folder, width=48).grid(row=0, column=0, padx=6, pady=4)
+        ttk.Button(f_frame, text="Browse…", command=self._browse_folder).grid(row=0, column=1, padx=(0, 6))
+
+        opts = ttk.LabelFrame(master, text="Search options")
+        opts.grid(row=2, column=0, columnspan=2, sticky="we", pady=(0, 6))
+        spin_row(opts, 0, "Top-K results:", self.top_k, TOP_K_RANGE, 1)
+        spin_row(opts, 1, "Max images to index:", self.max_images, MAX_GALLERY_RANGE, 10)
+
+        m_frame = ttk.LabelFrame(master, text="Pretrained CLIP model")
+        m_frame.grid(row=3, column=0, columnspan=2, sticky="we")
+        ttk.Combobox(m_frame, textvariable=self.model_name, values=CLIP_MODELS, width=52).grid(
+            row=0, column=0, padx=6, pady=4, sticky="we"
+        )
+        return q_entry
+
+    def _browse_folder(self) -> None:
+        chosen = filedialog.askdirectory(title="Select image folder", initialdir=self.folder.get() or str(PROJECT_ROOT), parent=self)
+        if chosen:
+            self.folder.set(chosen)
+
+    def validate(self) -> bool:
+        try:
+            query = self.query.get().strip()
+            if not query:
+                raise ValueError("Enter a natural-language search query.")
+            folder = self.folder.get().strip()
+            if not folder or not Path(folder).is_dir():
+                raise ValueError("Choose an existing folder containing images.")
+            model_name = self.model_name.get().strip()
+            if not model_name:
+                raise ValueError("Specify a CLIP model name.")
+            self._settings = ClipTextSearchSettings(
+                folder=folder,
+                query=query,
+                top_k=read_number(self.top_k, "Top-K results", TOP_K_RANGE, int),
+                max_images=read_number(self.max_images, "Max images", MAX_GALLERY_RANGE, int),
+                model_name=model_name,
+            )
+        except ValueError as error:
+            messagebox.showerror(self.title(), str(error), parent=self)
+            return False
+        return True
+
+    def apply(self) -> None:
+        self.result = self._settings
+
+
+class ClipTextSearchTool(ForensicsTool):
+    tool_id = "clip_text_search"
+    title = "CLIP text-to-image search"
+    category = CATEGORY
+    description = (
+        "Set 10 extra: type any natural-language query and retrieve the most similar images "
+        "from a folder using CLIP's shared vision-language embedding space."
+    )
+    requires_image = False
+
+    def run(self, parent: tk.Misc, document: ImageDocument) -> ToolResult | None:
+        settings = ClipTextSearchDialog(parent).result
+        if settings is None:
+            return None
+
+        with ProgressPopup(parent, "CLIP text-to-image search") as progress:
+            model, processor, device = progress.run(
+                f"Loading {settings.model_name}…",
+                lambda: load_clip_model(settings.model_name),
+            )
+            paths, gallery_emb = progress.run(
+                f"Embedding images in {Path(settings.folder).name} (cached after 1st run)…",
+                lambda: embed_folder_gallery(
+                    Path(settings.folder),
+                    model,
+                    processor,
+                    device,
+                    model_name=settings.model_name,
+                    max_images=settings.max_images,
+                ),
+            )
+            query_emb = progress.run(
+                f'Encoding query "{settings.query}"…',
+                lambda: embed_texts([settings.query], model, processor, device),
+            )
+
+        ranked = rank_gallery(query_emb, gallery_emb, paths, top_k=settings.top_k)
+        fig = text_search_figure(ranked, settings.query)
+        details: dict[str, Any] = {
+            "Operation": "CLIP Text-to-Image Search (Set 10 extra)",
+            "Model": settings.model_name,
+            "Device": device,
+            "Query": settings.query,
+            "Folder": settings.folder,
+            "Indexed images": len(paths),
+            "Top-K shown": len(ranked),
+        }
+        for idx, (path, sim) in enumerate(ranked, start=1):
+            details[f"  #{idx} {path.name}"] = f"cos sim = {sim:.4f}"
+
+        best_path, best_sim = ranked[0]
+        return ToolResult(
+            image=figure_to_image(fig),
+            message=f'Top match for "{settings.query}": {best_path.name} (sim={best_sim:.3f}).',
+            details=details,
+        )
+
+
+# ---------------------------------------------------------------- Extra 2: CLIP Spatial Heatmap
+
+
+@dataclass(frozen=True)
+class ClipSpatialHeatmapSettings:
+    query: str
+    template: str = DEFAULT_TEMPLATE
+    grid_size: int = 4
+    crop_scale: float = 0.50
+    model_name: str = DEFAULT_CLIP_MODEL
+    image_path: str = ""  # empty = use current canvas image
+
+
+def generate_sliding_windows(
+    width: int,
+    height: int,
+    *,
+    grid_size: int = 4,
+    crop_scale: float = 0.50,
+) -> list[tuple[int, int, int, int]]:
+    """Return ``grid_size × grid_size`` overlapping ``(x1, y1, x2, y2)`` boxes covering ``(width, height)``."""
+    cw = max(1, int(round(width * crop_scale)))
+    ch = max(1, int(round(height * crop_scale)))
+    xs = np.linspace(0, max(width - cw, 0), grid_size)
+    ys = np.linspace(0, max(height - ch, 0), grid_size)
+    boxes: list[tuple[int, int, int, int]] = []
+    for y in ys:
+        for x in xs:
+            x1, y1 = int(round(x)), int(round(y))
+            boxes.append((x1, y1, min(x1 + cw, width), min(y1 + ch, height)))
+    return boxes
+
+
+def aggregate_window_scores(
+    width: int,
+    height: int,
+    boxes: list[tuple[int, int, int, int]],
+    scores: np.ndarray,
+) -> tuple[np.ndarray, float, float]:
+    """Average overlapping window similarities per pixel and min-max normalize to ``[0, 1]``."""
+    accum = np.zeros((height, width), dtype=np.float64)
+    counts = np.zeros((height, width), dtype=np.float64)
+    for (x1, y1, x2, y2), score in zip(boxes, scores):
+        accum[y1:y2, x1:x2] += float(score)
+        counts[y1:y2, x1:x2] += 1.0
+    raw = np.divide(accum, np.maximum(counts, 1.0))
+    lo, hi = float(raw.min()), float(raw.max())
+    norm = (raw - lo) / (hi - lo) if hi > lo + 1e-9 else np.zeros_like(raw)
+    return norm.astype(np.float32), lo, hi
+
+
+def compute_spatial_heatmap(
+    image: Image.Image,
+    query: str,
+    model: Any,
+    processor: Any,
+    device: str,
+    *,
+    template: str = DEFAULT_TEMPLATE,
+    grid_size: int = 4,
+    crop_scale: float = 0.50,
+) -> tuple[np.ndarray, float, float, str]:
+    """Compute a normalized ``(H, W)`` heatmap showing where CLIP matches ``query`` inside ``image``."""
+    rgb = image.convert("RGB")
+    boxes = generate_sliding_windows(rgb.width, rgb.height, grid_size=grid_size, crop_scale=crop_scale)
+    crops = [rgb.crop(box) for box in boxes]
+    prompt = format_prompt(query, template)
+    crop_embs = embed_images(crops, model, processor, device)  # (G*G, D)
+    txt_emb = embed_texts([prompt], model, processor, device)  # (1, D)
+    sims = (crop_embs @ txt_emb.T)[:, 0]  # (G*G,)
+    heatmap, lo, hi = aggregate_window_scores(rgb.width, rgb.height, boxes, sims)
+    return heatmap, lo, hi, prompt
+
+
+def spatial_heatmap_figure(
+    image: Image.Image,
+    heatmap: np.ndarray,
+    prompt: str,
+    sim_min: float,
+    sim_max: float,
+) -> Figure:
+    """3-panel figure: Original Image | CLIP Spatial Heatmap | Overlay with colorbar legend."""
+    rgb = np.asarray(image.convert("RGB"))
+    fig = Figure(figsize=(14.5, 4.8), layout="constrained")
+    ax0 = fig.add_subplot(1, 3, 1)
+    ax0.imshow(rgb)
+    ax0.set_title("Original image", fontsize=10.5)
+    ax0.axis("off")
+
+    ax1 = fig.add_subplot(1, 3, 2)
+    mappable = ax1.imshow(heatmap, cmap="jet", vmin=0.0, vmax=1.0)
+    ax1.set_title(f"CLIP similarity map\n(cos sim {sim_min:.3f} → {sim_max:.3f})", fontsize=10)
+    ax1.axis("off")
+
+    ax2 = fig.add_subplot(1, 3, 3)
+    ax2.imshow(rgb)
+    ax2.imshow(heatmap, cmap="jet", alpha=0.45, vmin=0.0, vmax=1.0)
+    ax2.set_title("Overlay", fontsize=10.5)
+    ax2.axis("off")
+
+    cbar = fig.colorbar(mappable, ax=[ax1, ax2], location="right", fraction=0.025, pad=0.01)
+    cbar.set_ticks([0.0, 0.25, 0.5, 0.75, 1.0])
+    cbar.set_ticklabels(["0 (low)", "0.25", "0.5", "0.75", "1 (high)"])
+    cbar.set_label("relative CLIP similarity\nred = matches text, blue = weak match", fontsize=9)
+    fig.suptitle(f'Where does CLIP see "{prompt}"?', fontsize=11.5, fontweight="bold")
+    return fig
+
+
+class ClipSpatialHeatmapDialog(simpledialog.Dialog):
+    """Dialog for Set 10 extra: CLIP spatial similarity heatmap."""
+
+    def __init__(self, parent: tk.Misc, has_canvas_image: bool) -> None:
+        self.has_canvas_image = has_canvas_image
+        super().__init__(parent, title="CLIP spatial heatmap (Set 10 extra)")
+
+    def body(self, master: tk.Frame) -> tk.Widget:
+        self.query = tk.StringVar(value="cat")
+        self.template = tk.StringVar(value=DEFAULT_TEMPLATE)
+        self.grid_size = tk.StringVar(value="4")
+        self.crop_scale = tk.StringVar(value="0.5")
+        self.model_name = tk.StringVar(value=DEFAULT_CLIP_MODEL)
+        self.image_path = tk.StringVar(value="")
+
+        q_frame = ttk.LabelFrame(master, text="Concept / text to locate in the image")
+        q_frame.grid(row=0, column=0, columnspan=2, sticky="we", pady=(0, 6))
+        q_entry = ttk.Entry(q_frame, textvariable=self.query, width=54)
+        q_entry.grid(row=0, column=0, padx=6, pady=4, sticky="we")
+
+        t_frame = ttk.LabelFrame(master, text='Prompt template (use "{}" alone for raw sentence)')
+        t_frame.grid(row=1, column=0, columnspan=2, sticky="we", pady=(0, 6))
+        ttk.Combobox(t_frame, textvariable=self.template, values=TEMPLATE_PRESETS, width=52).grid(
+            row=0, column=0, padx=6, pady=4, sticky="we"
+        )
+
+        opts = ttk.LabelFrame(master, text="Sliding-window grid")
+        opts.grid(row=2, column=0, columnspan=2, sticky="we", pady=(0, 6))
+        spin_row(opts, 0, "Grid resolution (N × N crops):", self.grid_size, GRID_SIZE_RANGE, 1)
+        spin_row(opts, 1, "Crop scale (fraction of image):", self.crop_scale, CROP_SCALE_RANGE, 0.05)
+
+        m_frame = ttk.LabelFrame(master, text="Pretrained CLIP model")
+        m_frame.grid(row=3, column=0, columnspan=2, sticky="we", pady=(0, 6))
+        ttk.Combobox(m_frame, textvariable=self.model_name, values=CLIP_MODELS, width=52).grid(
+            row=0, column=0, padx=6, pady=4, sticky="we"
+        )
+
+        img_label = (
+            "Image (leave blank to use current canvas image)"
+            if self.has_canvas_image
+            else "Image (required when no image is open on canvas)"
+        )
+        img_frame = ttk.LabelFrame(master, text=img_label)
+        img_frame.grid(row=4, column=0, columnspan=2, sticky="we")
+        ttk.Entry(img_frame, textvariable=self.image_path, width=48).grid(row=0, column=0, padx=6, pady=4)
+        ttk.Button(img_frame, text="Browse…", command=self._browse_image).grid(row=0, column=1, padx=(0, 6))
+        return q_entry
+
+    def _browse_image(self) -> None:
+        initial = str(DEFAULT_SAMPLE_IMG_DIR) if DEFAULT_SAMPLE_IMG_DIR.is_dir() else str(PROJECT_ROOT)
+        chosen = filedialog.askopenfilename(
+            title="Select image for CLIP heatmap",
+            initialdir=initial,
+            filetypes=IMAGE_FILETYPES,
+            parent=self,
+        )
+        if chosen:
+            self.image_path.set(chosen)
+
+    def validate(self) -> bool:
+        try:
+            query = self.query.get().strip()
+            if not query:
+                raise ValueError("Enter a concept or text phrase to locate.")
+            model_name = self.model_name.get().strip()
+            if not model_name:
+                raise ValueError("Specify a CLIP model name.")
+            img_str = self.image_path.get().strip()
+            if not img_str and not self.has_canvas_image:
+                raise ValueError("Open an image on the canvas or browse for an image file.")
+            if img_str and not Path(img_str).is_file():
+                raise ValueError("The selected image file does not exist.")
+            self._settings = ClipSpatialHeatmapSettings(
+                query=query,
+                template=self.template.get(),
+                grid_size=read_number(self.grid_size, "Grid resolution", GRID_SIZE_RANGE, int),
+                crop_scale=read_number(self.crop_scale, "Crop scale", CROP_SCALE_RANGE, float),
+                model_name=model_name,
+                image_path=img_str,
+            )
+        except ValueError as error:
+            messagebox.showerror(self.title(), str(error), parent=self)
+            return False
+        return True
+
+    def apply(self) -> None:
+        self.result = self._settings
+
+
+class ClipSpatialHeatmapTool(ForensicsTool):
+    tool_id = "clip_spatial_heatmap"
+    title = "CLIP spatial heatmap (where is <text>?)"
+    category = CATEGORY
+    description = (
+        "Set 10 extra: slide an overlapping crop grid over the image, score each region against "
+        "a text prompt with CLIP, and overlay a heatmap showing where CLIP sees that concept."
+    )
+    requires_image = False
+
+    def run(self, parent: tk.Misc, document: ImageDocument) -> ToolResult | None:
+        settings = ClipSpatialHeatmapDialog(parent, has_canvas_image=document.current is not None).result
+        if settings is None:
+            return None
+
+        if settings.image_path:
+            try:
+                with Image.open(settings.image_path) as opened:
+                    query_image = opened.copy()
+            except (OSError, UnidentifiedImageError) as exc:
+                raise ValueError(f"Could not open image: {exc}") from exc
+            image_source = settings.image_path
+        else:
+            assert document.current is not None
+            query_image = document.current
+            image_source = str(document.path) if document.path else "Current canvas image"
+
+        n_crops = settings.grid_size * settings.grid_size
+        with ProgressPopup(parent, "CLIP spatial heatmap") as progress:
+            model, processor, device = progress.run(
+                f"Loading {settings.model_name}…",
+                lambda: load_clip_model(settings.model_name),
+            )
+            heatmap, sim_min, sim_max, prompt = progress.run(
+                f'Scoring {n_crops} overlapping regions for "{settings.query}"…',
+                lambda: compute_spatial_heatmap(
+                    query_image,
+                    settings.query,
+                    model,
+                    processor,
+                    device,
+                    template=settings.template,
+                    grid_size=settings.grid_size,
+                    crop_scale=settings.crop_scale,
+                ),
+            )
+
+        fig = spatial_heatmap_figure(query_image, heatmap, prompt, sim_min, sim_max)
+        details: dict[str, Any] = {
+            "Operation": "CLIP Spatial Heatmap (Set 10 extra)",
+            "Model": settings.model_name,
+            "Device": device,
+            "Image": image_source,
+            "Prompt": prompt,
+            "Sliding grid": f"{settings.grid_size} × {settings.grid_size} ({n_crops} crops, scale={settings.crop_scale:.2f})",
+            "Cosine similarity range": f"{sim_min:.4f} – {sim_max:.4f}",
+        }
+        return ToolResult(
+            image=figure_to_image(fig),
+            message=f'CLIP spatial heatmap for "{prompt}" (cos sim {sim_min:.3f} → {sim_max:.3f}).',
+            details=details,
+        )
+
+
 __all__ = [
     "CATEGORY",
     "CLASS_PRESETS",
     "CLIP_MODELS",
+    "ClipSpatialHeatmapDialog",
+    "ClipSpatialHeatmapSettings",
+    "ClipSpatialHeatmapTool",
+    "ClipTextSearchDialog",
+    "ClipTextSearchSettings",
+    "ClipTextSearchTool",
     "ClipZeroShotDialog",
     "ClipZeroShotResult",
     "ClipZeroShotSettings",
@@ -483,12 +986,20 @@ __all__ = [
     "DEFAULT_TEMPLATE",
     "ENSEMBLE_TEMPLATES",
     "TEMPLATE_PRESETS",
+    "aggregate_window_scores",
     "classify_zero_shot",
+    "compute_spatial_heatmap",
     "compute_zero_shot_scores",
+    "embed_folder_gallery",
     "embed_images",
     "embed_texts",
     "format_prompt",
+    "generate_sliding_windows",
+    "list_gallery_images",
     "load_clip_model",
     "parse_class_labels",
+    "rank_gallery",
+    "spatial_heatmap_figure",
+    "text_search_figure",
     "zero_shot_figure",
 ]

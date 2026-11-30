@@ -40,7 +40,11 @@ from .yolo_detection import (
     YoloBloodCellTool,
     YoloPretrainedTool,
 )
-from .clip_zero_shot import ClipZeroShotTool
+from .clip_zero_shot import (
+    ClipSpatialHeatmapTool,
+    ClipTextSearchTool,
+    ClipZeroShotTool,
+)
 from .unet_segmentation import UNetInsightTool, UNetSegmentTool, UNetTrainTool
 
 
@@ -84,6 +88,8 @@ def build_tool_registry() -> ToolRegistry:
             CellCountTool(),
             YoloActivationMapTool(),
             ClipZeroShotTool(),
+            ClipTextSearchTool(),
+            ClipSpatialHeatmapTool(),
             UNetTrainTool(),
             UNetSegmentTool(),
             UNetInsightTool(),
