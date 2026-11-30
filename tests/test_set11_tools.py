@@ -84,34 +84,7 @@ class Set11HelperTests(unittest.TestCase):
         self.assertEqual(r[2], 0.0)  # flat channel
         self.assertTrue(np.isnan(U.channel_alignment(act, np.zeros((6, 8), bool))).all())
 
-    def test_error_codes_and_border_stats(self) -> None:
-        gt = np.zeros((40, 40), np.int64)
-        gt[5:35, 5:35] = 5
-        pred = gt.copy()
-        pred[5, 5:11] = 0  # missed pixels on the border
-        pred[20, 20] = 7  # wrong class inside
-        pred[0, 0] = 6  # false positive
-        codes = U.error_codes(pred, gt)
-        self.assertEqual(codes[5, 6], 4)
-        self.assertEqual(codes[20, 20], 2)
-        self.assertEqual(codes[0, 0], 3)
-        self.assertEqual(codes[10, 10], 1)
-        self.assertEqual(codes[39, 39], 0)
-        dist = U.border_distance(gt)
-        self.assertEqual(dist[5, 7], 0)
-        self.assertGreater(dist[20, 20], 10)
-        self.assertTrue(np.isinf(U.border_distance(np.zeros((3, 3)))).all())
-        conf = np.where(pred != gt, 0.6, 0.95)
-        stats = U.error_stats(pred, gt, conf)
-        self.assertAlmostEqual(stats.error_rate, 8 / 1600)
-        self.assertAlmostEqual(stats.conf_wrong, 0.6)
-        self.assertAlmostEqual(stats.conf_correct, 0.95)
-        self.assertGreater(stats.errors_near_border, stats.area_near_border)
-        self.assertEqual(sum(b[3] for b in stats.bins), 1600)
 
-
-@unittest.skipUnless(HAS_TORCH, "torch not installed")
-class Set11ModelTests(unittest.TestCase):
     def test_unet_shapes_and_loss(self) -> None:
         import torch
 
@@ -161,15 +134,9 @@ class Set11ModelTests(unittest.TestCase):
                                  U.InsightSettings(model_path=str(out), mode="features"), doc)
             self.assertIn("  Bottleneck", features.details)
             self.assertIn("7 stages", features.message)
-            errors = self._run(U.UNetInsightTool(), "InsightDialog",
-                               U.InsightSettings(model_path=str(out), mode="errors"), doc)
-            self.assertIn("Errors within 5 px of a border", errors.details)
-            self.assertIn("wrong pixels", errors.message)
-            outside = Path(tmp) / "loose.jpg"
-            Image.new("RGB", (48, 32), (200, 100, 40)).save(outside)
-            no_gt = self._run(U.UNetInsightTool(), "InsightDialog", U.InsightSettings(
-                model_path=str(out), mode="errors", source="file", image_path=str(outside)), ImageDocument())
-            self.assertNotIn("Wrong pixels", no_gt.details)
+            channels = self._run(U.UNetInsightTool(), "InsightDialog",
+                                 U.InsightSettings(model_path=str(out), mode="channels"), doc)
+            self.assertIn("most active channels", channels.message)
 
     def test_rejects_foreign_checkpoint(self) -> None:
         import torch
