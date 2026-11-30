@@ -20,6 +20,7 @@ from typing import Any
 import cv2
 from matplotlib import colormaps
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, UnidentifiedImageError
@@ -248,7 +249,7 @@ def gt_vs_pred_image(image: Image.Image, gt: Detections | None, pred: Detections
     mistaken for an undetected GT box (light only) or a false positive (dashes only)."""
     base = image.convert("RGB")
     if gt is not None:
-        base = draw_detections(base, gt, width=max(4, round(max(base.size) / 160)), show_labels=False, tint=0.55)
+        base = draw_detections(base, gt, width=max(4, round(max(base.size) / 160)), show_labels=False, tint=0.45)
     return draw_detections(base, pred, dashed=True)
 
 
@@ -269,17 +270,27 @@ def count_table(names: dict[int, str], pred: Detections, gt: Detections | None) 
 
 
 def count_figure(annotated: Image.Image, table: dict[str, tuple[int, int | None]], title: str) -> Figure:
-    """Annotated image next to a grouped bar chart of predicted (and GT) counts per class."""
-    fig = Figure(figsize=(12, 5.2), layout="constrained")
+    """Annotated image next to a grouped bar chart of predicted (and GT) counts per class.
+
+    Each panel has its own legend: the image encodes GT vs prediction by *line style* (solid vs dashed box),
+    the bar chart by *fill* (filled vs hatched bar). Colour always means the class.
+    """
+    fig = Figure(figsize=(12, 5.6), layout="constrained")
+    names = list(table)
+    has_gt = any(gt is not None for _, gt in table.values())
+
     ax_img = fig.add_subplot(1, 2, 1)
     ax_img.imshow(np.asarray(annotated))
     ax_img.set_title(title, fontsize=10)
     ax_img.axis("off")
+    box_key = [Line2D([], [], color="0.25", lw=1.6, ls=(0, (4, 3)), label="predicted box (dashed)")]
+    if has_gt:
+        box_key.insert(0, Line2D([], [], color="0.7", lw=4, label="ground-truth box (solid)"))
+    ax_img.legend(handles=box_key, loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=len(box_key),
+                  fontsize=9, frameon=False, handlelength=3)
 
     ax = fig.add_subplot(1, 2, 2)
-    names = list(table)
     x = np.arange(len(names))
-    has_gt = any(gt is not None for _, gt in table.values())
     w = 0.38 if has_gt else 0.6
     colors = [class_color(n, i) for i, n in enumerate(names)]
     bars = ax.bar(x - (w / 2 if has_gt else 0), [p for p, _ in table.values()], w, color=colors)
@@ -289,9 +300,9 @@ def count_figure(annotated: Image.Image, table: dict[str, tuple[int, int | None]
                          hatch="//", edgecolor="black")
         ax.bar_label(gt_bars)
         # Neutral legend patches: the bar colours are the class colours, not "predicted" / "GT".
-        ax.legend(handles=[Patch(facecolor="0.35", label="predicted (dashed boxes)"),
+        ax.legend(handles=[Patch(facecolor="0.35", label="predicted count (filled bar)"),
                            Patch(facecolor="0.35", alpha=0.4, hatch="//", edgecolor="black",
-                                 label="ground truth (solid boxes)")])
+                                 label="ground-truth count (hatched bar)")])
     ax.set_xticks(x, names)
     ax.set_ylabel("cells")
     ax.set_title("Cell count per class")
@@ -786,9 +797,8 @@ class CellCountTool(ForensicsTool):
         gt = ground_truth_for(path, image, names)
         table = count_table(names, detections, gt)
         figure = count_figure(gt_vs_pred_image(image, gt, detections), table,
-                              f"{source}: {len(detections)} cells detected\n"
-                              + ("light solid = ground truth, dark dashed = prediction" if gt is not None
-                                 else "dashed = prediction (no label file → no ground truth)"))
+                              f"{source}\n{len(detections)} predicted"
+                              + (f" / {len(gt)} ground truth" if gt is not None else " (no label file → no ground truth)"))
         details: dict[str, Any] = {
             "Operation": "Cell count (Set 9)",
             "Model": Path(settings.model_path).name,
