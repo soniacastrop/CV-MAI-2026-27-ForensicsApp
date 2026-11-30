@@ -40,6 +40,7 @@ from .yolo_detection import (
     YoloBloodCellTool,
     YoloPretrainedTool,
 )
+from .clip_zero_shot import ClipZeroShotTool
 
 
 def build_tool_registry() -> ToolRegistry:
@@ -81,6 +82,7 @@ def build_tool_registry() -> ToolRegistry:
             YoloBloodCellTool(),
             CellCountTool(),
             YoloActivationMapTool(),
+            ClipZeroShotTool(),
         ]
     )
 
