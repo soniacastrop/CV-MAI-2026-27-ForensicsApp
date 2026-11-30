@@ -1,6 +1,6 @@
 """Set 9: YOLO object detection (Ultralytics) — pretrained COCO model, our blood-cell model and analysis tools.
 
-* 9.1  run a pretrained Ultralytics model (``yolo11n.pt``, 80 COCO classes) on an image (+ "why are people blue?");
+* 9.1  run a pretrained Ultralytics model (``yolo11n.pt``, 80 COCO classes) on an image;
 * 9.3  run our blood-cell model (PC / RBC / WBC) and draw ground-truth vs predicted boxes;
 * extras: cell counting and a gradient-free activation map of an inner layer.
 
@@ -20,6 +20,7 @@ from typing import Any
 import cv2
 from matplotlib import colormaps
 from matplotlib.figure import Figure
+from matplotlib.patches import Patch
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, UnidentifiedImageError
 
@@ -203,15 +204,19 @@ def draw_detections(
     dashed: bool = False,
     width: int | None = None,
     show_labels: bool = True,
+    tint: float = 0.0,
 ) -> Image.Image:
-    """Draw boxes coloured by class (with ``label conf`` tags) on a copy of ``image``."""
+    """Draw boxes coloured by class (with ``label conf`` tags) on a copy of ``image``.
+
+    ``tint`` lightens the class colour towards white (0 = full colour), used for ground-truth boxes.
+    """
     out = image.convert("RGB").copy()
     draw = ImageDraw.Draw(out)
     width = width or max(2, round(max(out.size) / 400))
     font = _font(max(11, round(max(out.size) / 55)))
     for k, ((x1, y1, x2, y2), cls) in enumerate(zip(detections.boxes, detections.classes)):
         name = detections.names.get(int(cls), str(int(cls)))
-        color = class_color(name, int(cls))
+        color = _tinted(class_color(name, int(cls)), tint) if tint else class_color(name, int(cls))
         if dashed:
             _dashed_rectangle(draw, (x1, y1, x2, y2), color, width)
         else:
@@ -238,26 +243,20 @@ def _dashed_rectangle(draw: ImageDraw.ImageDraw, box: tuple[float, ...], color: 
 
 
 def gt_vs_pred_image(image: Image.Image, gt: Detections | None, pred: Detections) -> Image.Image:
-    """Ground truth as thick solid boxes (no tags), predictions as thin dashed boxes with confidence."""
+    """Ground truth as thick solid boxes in a light tint (no tags); predictions as dashed boxes in the full class
+    colour with confidence, drawn on top. A matched pair shows dark dashes over a light band, so it cannot be
+    mistaken for an undetected GT box (light only) or a false positive (dashes only)."""
     base = image.convert("RGB")
     if gt is not None:
-        base = draw_detections(base, gt, width=max(3, round(max(base.size) / 250)), show_labels=False)
+        base = draw_detections(base, gt, width=max(4, round(max(base.size) / 160)), show_labels=False, tint=0.55)
     return draw_detections(base, pred, dashed=True)
 
 
-def bgr_explanation_figure(result: Any) -> Figure:
-    """"Why are people blue?": ``Results.plot()`` returns BGR; shown as RGB the red and blue channels swap."""
-    bgr = result.plot()
-    fig = Figure(figsize=(11, 5.4), layout="constrained")
-    for k, (img, title) in enumerate(
-        ((bgr, "plot() shown as-is (BGR read as RGB)"), (bgr[..., ::-1], "channels reversed → correct RGB"))
-    ):
-        ax = fig.add_subplot(1, 2, k + 1)
-        ax.imshow(img)
-        ax.set_title(title, fontsize=10)
-        ax.axis("off")
-    fig.suptitle("Why are people blue? OpenCV / Ultralytics images are BGR, matplotlib expects RGB", fontsize=11)
-    return fig
+def _tinted(color: str, amount: float) -> str:
+    """Mix a ``#rrggbb`` colour with white (``amount`` 0 = unchanged, 1 = white)."""
+    r, g, b = (int(color[i : i + 2], 16) for i in (1, 3, 5))
+    r, g, b = (round(c + (255 - c) * amount) for c in (r, g, b))
+    return f"#{r:02x}{g:02x}{b:02x}"
 
 
 # ---------------------------------------------------------------- analysis: counting
@@ -283,13 +282,16 @@ def count_figure(annotated: Image.Image, table: dict[str, tuple[int, int | None]
     has_gt = any(gt is not None for _, gt in table.values())
     w = 0.38 if has_gt else 0.6
     colors = [class_color(n, i) for i, n in enumerate(names)]
-    bars = ax.bar(x - (w / 2 if has_gt else 0), [p for p, _ in table.values()], w, color=colors, label="predicted")
+    bars = ax.bar(x - (w / 2 if has_gt else 0), [p for p, _ in table.values()], w, color=colors)
     ax.bar_label(bars)
     if has_gt:
         gt_bars = ax.bar(x + w / 2, [g or 0 for _, g in table.values()], w, color=colors, alpha=0.4,
-                         hatch="//", edgecolor="black", label="ground truth")
+                         hatch="//", edgecolor="black")
         ax.bar_label(gt_bars)
-        ax.legend()
+        # Neutral legend patches: the bar colours are the class colours, not "predicted" / "GT".
+        ax.legend(handles=[Patch(facecolor="0.35", label="predicted (dashed boxes)"),
+                           Patch(facecolor="0.35", alpha=0.4, hatch="//", edgecolor="black",
+                                 label="ground truth (solid boxes)")])
     ax.set_xticks(x, names)
     ax.set_ylabel("cells")
     ax.set_title("Cell count per class")
@@ -481,7 +483,6 @@ class YoloSettings:
     folder: str = ""
     max_images: int = 144
     layer_idx: int = 16
-    explain_bgr: bool = False
     compare_layers: bool = False  # activation map: all detection scales side by side
 
 
@@ -499,14 +500,12 @@ class YoloDialog(simpledialog.Dialog):
         default_source: str = "canvas",
         show_iou: bool = False,
         show_layer: bool = False,
-        show_bgr: bool = False,
     ) -> None:
         self.has_canvas_image = has_canvas_image
         self.default_model = default_model
         self.allow_folder = allow_folder
         self.default_source = default_source if (default_source != "canvas" or has_canvas_image) else "file"
         self.show_iou, self.show_layer = show_iou, show_layer
-        self.show_bgr = show_bgr
         self.discovered = discover_yolo_models()
         super().__init__(parent, title=title)
 
@@ -546,10 +545,6 @@ class YoloDialog(simpledialog.Dialog):
             self.max_images = tk.StringVar(value="144")
             spin_row(params, row, "Max images from folder (random sample)", self.max_images, SAMPLE_RANGE, 10)
             row += 1
-        if self.show_bgr:
-            self.explain_bgr = tk.BooleanVar(value=False)
-            ttk.Checkbutton(params, text='Also show "Why are people blue?" (BGR vs RGB) figure',
-                            variable=self.explain_bgr).grid(row=row, column=0, columnspan=2, sticky="w", padx=6, pady=2)
 
         src = ttk.LabelFrame(master, text="Input")
         src.grid(row=2, column=0, sticky="we")
@@ -620,7 +615,6 @@ class YoloDialog(simpledialog.Dialog):
                 folder=folder,
                 max_images=read_number(self.max_images, "Max images", SAMPLE_RANGE, int) if self.allow_folder else 1,
                 layer_idx=read_number(self.layer, "Layer index", (0, 30), int) if self.show_layer else 16,
-                explain_bgr=bool(self.explain_bgr.get()) if self.show_bgr else False,
                 compare_layers=bool(self.compare_layers.get()) if self.show_layer else False,
             )
         except ValueError as error:
@@ -686,15 +680,14 @@ class YoloPretrainedTool(ForensicsTool):
     title = "YOLO detection (pretrained COCO)"
     category = CATEGORY
     description = (
-        "Set 9.1: run a pretrained Ultralytics YOLO11 model (80 COCO classes) on an image and draw the boxes. "
-        "Optionally explains why people look blue when the BGR output is shown as RGB."
+        "Set 9.1: run a pretrained Ultralytics YOLO11 model (80 COCO classes) on an image and draw the boxes."
     )
     requires_image = False
 
     def run(self, parent: tk.Misc, document: ImageDocument) -> ToolResult | None:
         settings = YoloDialog(
             parent, "YOLO detection — pretrained (Set 9.1)", has_canvas_image=document.current is not None,
-            default_model=str(DEFAULT_PRETRAINED_WEIGHTS), show_iou=True, show_bgr=True,
+            default_model=str(DEFAULT_PRETRAINED_WEIGHTS), show_iou=True,
         ).result
         if settings is None:
             return None
@@ -702,10 +695,8 @@ class YoloPretrainedTool(ForensicsTool):
         with ProgressPopup(parent, "YOLO detection") as progress:
             model = progress.run("Loading YOLO model (downloading on first use)…",
                                  lambda: load_yolo_model(settings.model_path))
-            detections, result = progress.run("Detecting objects…",
-                                              lambda: predict(model, image, conf=settings.conf, iou=settings.iou))
-        if settings.explain_bgr:
-            _show_popup(parent, "Why are people blue?", bgr_explanation_figure(result))
+            detections, _ = progress.run("Detecting objects…",
+                                         lambda: predict(model, image, conf=settings.conf, iou=settings.iou))
         counts = detections.counts()
         details: dict[str, Any] = {
             "Operation": "YOLO detection (Set 9.1)",
@@ -795,7 +786,9 @@ class CellCountTool(ForensicsTool):
         gt = ground_truth_for(path, image, names)
         table = count_table(names, detections, gt)
         figure = count_figure(gt_vs_pred_image(image, gt, detections), table,
-                              f"{source}: {len(detections)} cells detected")
+                              f"{source}: {len(detections)} cells detected\n"
+                              + ("light solid = ground truth, dark dashed = prediction" if gt is not None
+                                 else "dashed = prediction (no label file → no ground truth)"))
         details: dict[str, Any] = {
             "Operation": "Cell count (Set 9)",
             "Model": Path(settings.model_path).name,
