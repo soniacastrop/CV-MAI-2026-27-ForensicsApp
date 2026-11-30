@@ -29,7 +29,10 @@ from forensics_app.tools.cnn_classification import (
 from forensics_app.tools.feature_projection import (
     FeatureProjectionSettings,
     FeatureProjectionTool,
+    QueryProjection,
+    find_model_for_features,
     load_feature_vectors,
+    nearest_neighbor_class,
     project_tsne,
     projection_figure,
     subsample_stratified,
@@ -251,6 +254,59 @@ class Set8FeatureProjectionTests(unittest.TestCase):
             self.assertIsNotNone(result.image)
             self.assertEqual(result.details["Model"], "SyntheticNet")
             self.assertEqual(result.details["Methods"], "t-SNE")
+
+    def test_query_projection_helper_matching_and_figure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            npz_path = root / "small_cnn_test_features.npz"
+            self._write_synthetic_features(npz_path, n_per_class=8, dims=10)
+            model_path = root / "small_cnn_cifar10.keras"
+            model_path.write_bytes(b"fake")
+            (root / "inceptionv3_cifar10.keras").write_bytes(b"fake")
+
+            self.assertEqual(find_model_for_features(npz_path), model_path)
+
+            ds = load_feature_vectors(npz_path)
+            q_vec = np.zeros(10, dtype=np.float32)
+            q_vec[1] = 5.0  # matches class 1 ("beta")
+            self.assertEqual(nearest_neighbor_class(q_vec, ds), "beta")
+
+            coords = np.zeros((ds.n_samples, 2), dtype=np.float32)
+            qp = QueryProjection(
+                x=1.2, y=-0.5, source_name="test_beta.png",
+                predicted_class="beta", confidence=0.92, nearest_class="beta",
+            )
+            fig = projection_figure({"UMAP": coords}, ds.labels, ds.class_names, query_points={"UMAP": qp})
+            self.assertEqual(len(fig.axes), 1)
+
+            doc = ImageDocument()
+            doc.current = Image.new("RGB", (32, 32), "green")
+            settings = FeatureProjectionSettings(
+                feature_path=str(npz_path),
+                method="umap",
+                project_query=True,
+                query_model_path=str(model_path),
+            )
+            with (
+                patch("forensics_app.tools.feature_projection.FeatureProjectionDialog") as mock_dlg,
+                patch("forensics_app.tools.feature_projection.load_keras_model", return_value=_DummyKerasModel([0.1, 0.8, 0.1])),
+                patch(
+                    "forensics_app.tools.feature_projection.extract_query_feature_and_prediction",
+                    return_value=(q_vec, "beta", 0.92),
+                ),
+                patch(
+                    "forensics_app.tools.feature_projection.project_umap_with_query",
+                    return_value=(coords, (1.2, -0.5)),
+                ),
+            ):
+                mock_dlg.return_value.result = settings
+                result = FeatureProjectionTool().run(None, doc)
+
+            self.assertIsNotNone(result)
+            assert result is not None
+            self.assertIsNotNone(result.image)
+            self.assertEqual(result.details["Query nearest test neighbor"], "beta")
+            self.assertIn("★", result.message)
 
     def test_exported_set8_artifacts_if_present(self) -> None:
         if not DEFAULT_SET8_DIR.is_dir():
