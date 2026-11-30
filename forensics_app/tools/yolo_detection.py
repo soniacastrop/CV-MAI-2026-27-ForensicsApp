@@ -270,43 +270,46 @@ def count_table(names: dict[int, str], pred: Detections, gt: Detections | None) 
 
 
 def count_figure(annotated: Image.Image, table: dict[str, tuple[int, int | None]], title: str) -> Figure:
-    """Annotated image next to a grouped bar chart of predicted (and GT) counts per class.
+    """Annotated image next to a grouped bar chart of GT and predicted counts per class.
 
-    Each panel has its own legend: the image encodes GT vs prediction by *line style* (solid vs dashed box),
-    the bar chart by *fill* (filled vs hatched bar). Colour always means the class.
+    One rule for the whole figure, with one shared legend: SOLID = ground truth, DASHED = prediction
+    (solid vs dashed box in the image, solid vs dashed bar outline in the chart). Colour only means the class.
     """
     fig = Figure(figsize=(12, 5.6), layout="constrained")
     names = list(table)
     has_gt = any(gt is not None for _, gt in table.values())
+    dash = (0, (4, 3))
 
     ax_img = fig.add_subplot(1, 2, 1)
     ax_img.imshow(np.asarray(annotated))
     ax_img.set_title(title, fontsize=10)
     ax_img.axis("off")
-    box_key = [Line2D([], [], color="0.25", lw=1.6, ls=(0, (4, 3)), label="predicted box (dashed)")]
-    if has_gt:
-        box_key.insert(0, Line2D([], [], color="0.7", lw=4, label="ground-truth box (solid)"))
-    ax_img.legend(handles=box_key, loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=len(box_key),
-                  fontsize=9, frameon=False, handlelength=3)
 
     ax = fig.add_subplot(1, 2, 2)
     x = np.arange(len(names))
     w = 0.38 if has_gt else 0.6
     colors = [class_color(n, i) for i, n in enumerate(names)]
-    bars = ax.bar(x - (w / 2 if has_gt else 0), [p for p, _ in table.values()], w, color=colors)
-    ax.bar_label(bars)
     if has_gt:
-        gt_bars = ax.bar(x + w / 2, [g or 0 for _, g in table.values()], w, color=colors, alpha=0.4,
-                         hatch="//", edgecolor="black")
+        gt_bars = ax.bar(x - w / 2, [g or 0 for _, g in table.values()], w, color=colors,
+                         edgecolor="black", linewidth=1.2)
         ax.bar_label(gt_bars)
-        # Neutral legend patches: the bar colours are the class colours, not "predicted" / "GT".
-        ax.legend(handles=[Patch(facecolor="0.35", label="predicted count (filled bar)"),
-                           Patch(facecolor="0.35", alpha=0.4, hatch="//", edgecolor="black",
-                                 label="ground-truth count (hatched bar)")])
+    pred_bars = ax.bar(x + (w / 2 if has_gt else 0), [p for p, _ in table.values()], w, color=colors, alpha=0.35,
+                       edgecolor=colors, linewidth=2, linestyle=dash)
+    for bar in pred_bars:  # alpha also fades the edge: redraw the dashed outline fully opaque
+        bar.set_edgecolor(bar.get_facecolor()[:3] + (1.0,))
+    ax.bar_label(pred_bars)
     ax.set_xticks(x, names)
     ax.set_ylabel("cells")
     ax.set_title("Cell count per class")
     ax.grid(axis="y", alpha=0.3)
+
+    key = [Patch(facecolor="0.85", edgecolor="0.2", linewidth=2, linestyle=dash,
+                 label="DASHED = prediction (box in image, bar in chart)")]
+    if has_gt:
+        key.insert(0, Patch(facecolor="0.55", edgecolor="black", linewidth=1.2,
+                            label="SOLID = ground truth (box in image, bar in chart)"))
+    fig.legend(handles=key, loc="outside lower center", ncol=len(key), fontsize=9, frameon=False,
+               title="colour = class (PC red, RBC green, WBC blue)", title_fontsize=8)
     return fig
 
 
