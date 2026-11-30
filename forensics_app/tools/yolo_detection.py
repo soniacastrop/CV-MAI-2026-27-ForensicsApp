@@ -20,7 +20,7 @@ from typing import Any
 import cv2
 from matplotlib import colormaps
 from matplotlib.figure import Figure
-from matplotlib.lines import Line2D
+from matplotlib.colors import to_rgba
 from matplotlib.patches import Patch
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, UnidentifiedImageError
@@ -293,10 +293,9 @@ def count_figure(annotated: Image.Image, table: dict[str, tuple[int, int | None]
         gt_bars = ax.bar(x - w / 2, [g or 0 for _, g in table.values()], w, color=colors,
                          edgecolor="black", linewidth=1.2)
         ax.bar_label(gt_bars)
-    pred_bars = ax.bar(x + (w / 2 if has_gt else 0), [p for p, _ in table.values()], w, color=colors, alpha=0.35,
-                       edgecolor=colors, linewidth=2, linestyle=dash)
-    for bar in pred_bars:  # alpha also fades the edge: redraw the dashed outline fully opaque
-        bar.set_edgecolor(bar.get_facecolor()[:3] + (1.0,))
+    # Transparent fill only (an artist alpha would also fade the dashed outline).
+    pred_bars = ax.bar(x + (w / 2 if has_gt else 0), [p for p, _ in table.values()], w,
+                       color=[to_rgba(c, 0.3) for c in colors], edgecolor=colors, linewidth=2.2, linestyle=dash)
     ax.bar_label(pred_bars)
     ax.set_xticks(x, names)
     ax.set_ylabel("cells")
