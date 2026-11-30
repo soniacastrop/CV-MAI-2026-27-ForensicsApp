@@ -127,11 +127,17 @@ class PretrainedCnnSettings:
 
 
 def discover_set8_models(folder: Path = DEFAULT_SET8_DIR) -> list[Path]:
-    """Return sorted ``.keras`` / ``.h5`` model files found in ``folder``."""
+    """Return ``.keras`` / ``.h5`` model files in ``folder``, small CNN first (the default), then alphabetical."""
     if not folder.is_dir():
         return []
     found = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in (".keras", ".h5")]
-    return sorted(found, key=lambda p: p.name.lower())
+    return sorted(found, key=set8_default_first)
+
+
+def set8_default_first(path: Path) -> tuple[bool, str]:
+    """Sort key that puts the Set 8 small CNN files first so they are the dialog default."""
+    name = path.name.lower()
+    return (not name.startswith("small_cnn"), name)
 
 
 def find_passport_for_model(model_path: Path) -> Path | None:

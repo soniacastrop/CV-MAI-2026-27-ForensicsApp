@@ -16,7 +16,7 @@ from sklearn.manifold import TSNE
 
 from forensics_app.core import ImageDocument
 from .base import ForensicsTool, ToolResult
-from .cnn_classification import DEFAULT_SET8_DIR, PROJECT_ROOT
+from .cnn_classification import DEFAULT_SET8_DIR, PROJECT_ROOT, set8_default_first
 from .dialog_fields import read_number, spin_row
 from .eigenfaces import figure_to_image
 from .hog import show_figure
@@ -74,11 +74,11 @@ class FeatureProjectionSettings:
 
 
 def discover_feature_files(folder: Path = DEFAULT_SET8_DIR) -> list[Path]:
-    """Return sorted ``.npz`` feature files found in ``folder``."""
+    """Return ``.npz`` feature files in ``folder``, small CNN first (the default), then alphabetical."""
     if not folder.is_dir():
         return []
     found = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".npz"]
-    return sorted(found, key=lambda p: p.name.lower())
+    return sorted(found, key=set8_default_first)
 
 
 def load_feature_vectors(path: Path) -> FeatureDataset:
