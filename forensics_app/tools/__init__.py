@@ -41,6 +41,7 @@ from .yolo_detection import (
     YoloPretrainedTool,
 )
 from .clip_zero_shot import ClipZeroShotTool
+from .unet_segmentation import UNetInsightTool, UNetSegmentTool, UNetTrainTool
 
 
 def build_tool_registry() -> ToolRegistry:
@@ -83,6 +84,9 @@ def build_tool_registry() -> ToolRegistry:
             CellCountTool(),
             YoloActivationMapTool(),
             ClipZeroShotTool(),
+            UNetTrainTool(),
+            UNetSegmentTool(),
+            UNetInsightTool(),
         ]
     )
 

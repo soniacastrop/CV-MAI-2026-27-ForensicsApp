@@ -29,6 +29,7 @@ from .cnn_classification import (
     load_keras_model,
     load_model_passport,
     preprocess_for_passport,
+    set8_default_first,
 )
 from .dialog_fields import read_number, spin_row
 from .eigenfaces import figure_to_image
@@ -102,11 +103,11 @@ class FeatureProjectionSettings:
 
 
 def discover_feature_files(folder: Path = DEFAULT_SET8_DIR) -> list[Path]:
-    """Return sorted ``.npz`` feature files found in ``folder``."""
+    """Return ``.npz`` feature files in ``folder``, small CNN first (the default), then alphabetical."""
     if not folder.is_dir():
         return []
     found = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".npz"]
-    return sorted(found, key=lambda p: p.name.lower())
+    return sorted(found, key=set8_default_first)
 
 
 def find_model_for_features(feature_path: Path) -> Path | None:
