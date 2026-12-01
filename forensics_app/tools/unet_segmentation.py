@@ -531,7 +531,9 @@ def _legend(fig: Figure, labels: list[np.ndarray], model: SegmentationModel) -> 
     handles = [Patch(color=cmap(int(c)), label=model.class_names[int(c)]) for c in present
                if int(c) < model.n_classes]
     if handles:
-        fig.legend(handles=handles, loc="lower center", ncol=min(len(handles), 8), fontsize=8, frameon=False)
+        # "outside" makes the constrained layout reserve room below the axes, so a long legend (many food
+        # classes) never covers the images.
+        fig.legend(handles=handles, loc="outside lower center", ncol=min(len(handles), 8), fontsize=8, frameon=False)
 
 
 def segmentation_figure(image: Image.Image, labels: np.ndarray, model: SegmentationModel, *,
