@@ -55,7 +55,7 @@ from forensics_app.tools.face_recognition import (
 
 SHAPE = (20, 16)  # (h, w) of the synthetic faces
 PEOPLE = ("Ada_Lovelace", "Alan_Turing", "Grace_Hopper")
-SET6 = Path(__file__).resolve().parents[1] / "images" / "Set6_materials"
+SET6 = Path(__file__).resolve().parents[1] / "datasets" / "Set6_materials"
 YUNET = fd.default_model_path()
 LENA = SET6 / "lena.png"
 

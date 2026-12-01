@@ -30,7 +30,7 @@ MODEL_URL = (
 # Where the model is looked for (first existing wins); downloads go to the first entry
 MODEL_LOCATIONS = (
     PROJECT_ROOT / "models" / MODEL_NAME,
-    PROJECT_ROOT / "images" / "Set6_materials" / MODEL_NAME,
+    PROJECT_ROOT / "datasets" / "Set6_materials" / MODEL_NAME,
 )
 MODEL_TYPES = [("ONNX model", "*.onnx"), ("All files", "*.*")]
 

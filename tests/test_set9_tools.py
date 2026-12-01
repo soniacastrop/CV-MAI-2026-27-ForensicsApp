@@ -81,10 +81,6 @@ class Set9HelperTests(unittest.TestCase):
         self.assertEqual(heat.shape, (100, 200))
         self.assertGreater(heat.min(), 0.9)
 
-    def test_count_scatter_figure(self) -> None:
-        fig = Y.count_scatter_figure({"PC": [0, 1], "RBC": [10, 12]}, {"PC": [0, 2], "RBC": [11, 12]}, 0.25)
-        self.assertEqual(len(fig.axes), 2)
-
 
 class _FakeBoxes:
     def __init__(self, xyxy: np.ndarray, cls: np.ndarray, conf: np.ndarray) -> None:
@@ -129,10 +125,6 @@ class Set9ToolTests(unittest.TestCase):
 
             result = self._run(Y.CellCountTool(), Y.YoloSettings(model_path="fake.pt"), doc)
             self.assertEqual(result.details["  WBC"], "0 predicted / 1 GT")
-
-            folder = Y.YoloSettings(model_path="fake.pt", source="folder", folder=str(images), max_images=10)
-            result = self._run(Y.CellCountTool(), folder, doc)
-            self.assertIn("3 with labels", result.details["Images"])
 
     def test_pretrained_tool_on_image_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

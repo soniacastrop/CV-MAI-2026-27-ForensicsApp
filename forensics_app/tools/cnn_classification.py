@@ -21,7 +21,7 @@ from .progress import ProgressPopup
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SET8_DIR = PROJECT_ROOT / "models" / "set8"
-DEFAULT_SAMPLE_IMG_DIR = DEFAULT_SET8_DIR / "sample_images"
+DEFAULT_SAMPLE_IMG_DIR = PROJECT_ROOT / "datasets" / "set8_images"
 
 MODEL_FILETYPES = [("Keras model", "*.keras *.h5"), ("All files", "*.*")]
 PASSPORT_FILETYPES = [("Model passport (JSON)", "*.json"), ("All files", "*.*")]

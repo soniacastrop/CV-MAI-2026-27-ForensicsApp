@@ -50,8 +50,8 @@ from .progress import ProgressPopup
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BOVW_DATASET = PROJECT_ROOT / "datasets" / "bovw_dataset"
-# The class material: Caltech-101 subset (butterfly, dalmatian, kangaroo) unzipped into images/
-CLASS_BOVW_DATASET = PROJECT_ROOT / "images" / "Caltech_101_subset" / "Caltech_101_subset"
+# The class material: Caltech-101 subset (butterfly, dalmatian, kangaroo) unzipped into datasets/
+CLASS_BOVW_DATASET = PROJECT_ROOT / "datasets" / "Caltech_101_subset" / "Caltech_101_subset"
 
 
 def default_bovw_dataset() -> Path:

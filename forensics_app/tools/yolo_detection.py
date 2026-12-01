@@ -12,7 +12,6 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-import random
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any
@@ -40,13 +39,11 @@ DEFAULT_PRETRAINED_WEIGHTS = DEFAULT_SET9_DIR / "yolo11n.pt"  # downloaded here 
 DEFAULT_BLOOD_TEST_DIR = PROJECT_ROOT / "datasets" / "blood_cell" / "test" / "images"
 
 MODEL_FILETYPES = [("YOLO weights", "*.pt *.onnx"), ("All files", "*.*")]
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
 
 BLOOD_CLASS_COLORS = {"PC": "#d62728", "RBC": "#2ca02c", "WBC": "#1f77b4"}  # same colours as the notebook
 
 CONF_RANGE = (0.01, 0.99)
 IOU_RANGE = (0.1, 0.95)
-SAMPLE_RANGE = (1, 5000)
 
 _MODEL_CACHE: dict[str, Any] = {}
 
@@ -167,10 +164,6 @@ def ground_truth_for(image_path: Path | None, image: Image.Image, names: dict[in
     if not label_path.is_file():
         return None
     return read_yolo_labels(label_path, image.width, image.height, names)
-
-
-def list_images(folder: Path) -> list[Path]:
-    return sorted(p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
 
 
 def open_rgb(path: Path) -> Image.Image:
@@ -309,26 +302,6 @@ def count_figure(annotated: Image.Image, table: dict[str, tuple[int, int | None]
                             label="SOLID = ground truth (box in image, bar in chart)"))
     fig.legend(handles=key, loc="outside lower center", ncol=len(key), fontsize=9, frameon=False,
                title="colour = class (PC red, RBC green, WBC blue)", title_fontsize=8)
-    return fig
-
-
-def count_scatter_figure(gt_counts: dict[str, list[int]], pred_counts: dict[str, list[int]], conf: float) -> Figure:
-    """Notebook E3: predicted vs GT count per image and class, with MAE and exact-match rate."""
-    names = list(gt_counts)
-    fig = Figure(figsize=(5 * len(names), 4.6), layout="constrained")
-    rng = np.random.default_rng(0)
-    for k, name in enumerate(names):
-        ax = fig.add_subplot(1, len(names), k + 1)
-        g, p = np.array(gt_counts[name]), np.array(pred_counts[name])
-        jitter = rng.uniform(-0.15, 0.15, size=(2, len(g)))
-        ax.scatter(g + jitter[0], p + jitter[1], s=14, alpha=0.6, color=class_color(name, k))
-        lim = max(int(g.max(initial=0)), int(p.max(initial=0))) + 1
-        ax.plot([0, lim], [0, lim], "k--", lw=1)
-        mae = float(np.abs(g - p).mean()) if len(g) else 0.0
-        exact = float(np.mean(g == p)) if len(g) else 0.0
-        ax.set(xlabel="GT count", ylabel="predicted count", title=f"{name}: MAE={mae:.2f}, exact={exact:.0%}")
-        ax.grid(alpha=0.3)
-    fig.suptitle(f"Cell counting on {len(next(iter(gt_counts.values()), []))} images (conf ≥ {conf:.2f})")
     return fig
 
 
@@ -491,10 +464,8 @@ class YoloSettings:
     model_path: str
     conf: float = 0.25
     iou: float = 0.7
-    source: str = "canvas"  # "canvas" | "file" | "folder"
+    source: str = "canvas"  # "canvas" | "file"
     image_path: str = ""
-    folder: str = ""
-    max_images: int = 144
     layer_idx: int = 16
     compare_layers: bool = False  # activation map: all detection scales side by side
 
@@ -509,14 +480,12 @@ class YoloDialog(simpledialog.Dialog):
         *,
         has_canvas_image: bool,
         default_model: str,
-        allow_folder: bool = False,
         default_source: str = "canvas",
         show_iou: bool = False,
         show_layer: bool = False,
     ) -> None:
         self.has_canvas_image = has_canvas_image
         self.default_model = default_model
-        self.allow_folder = allow_folder
         self.default_source = default_source if (default_source != "canvas" or has_canvas_image) else "file"
         self.show_iou, self.show_layer = show_iou, show_layer
         self.discovered = discover_yolo_models()
@@ -554,31 +523,20 @@ class YoloDialog(simpledialog.Dialog):
                             variable=self.compare_layers).grid(row=row, column=0, columnspan=2, sticky="w",
                                                                padx=6, pady=2)
             row += 1
-        if self.allow_folder:
-            self.max_images = tk.StringVar(value="144")
-            spin_row(params, row, "Max images from folder (random sample)", self.max_images, SAMPLE_RANGE, 10)
-            row += 1
 
         src = ttk.LabelFrame(master, text="Input")
         src.grid(row=2, column=0, sticky="we")
         self.source = tk.StringVar(value=self.default_source)
         options = [("canvas", "Current canvas image"), ("file", "Image file")]
-        if self.allow_folder:
-            options.append(("folder", "Folder of images (YOLO layout: images/ + labels/)"))
         for k, (key, label) in enumerate(options):
             button = ttk.Radiobutton(src, text=label, value=key, variable=self.source)
             button.grid(row=k, column=0, columnspan=2, sticky="w", padx=6, pady=1)
             if key == "canvas" and not self.has_canvas_image:
                 button.state(["disabled"])
         self.image_path = tk.StringVar(value="")
-        self.folder = tk.StringVar(value=str(DEFAULT_BLOOD_TEST_DIR) if DEFAULT_BLOOD_TEST_DIR.is_dir() else "")
         ttk.Label(src, text="Image file:").grid(row=4, column=0, sticky="w", padx=6)
         ttk.Entry(src, textvariable=self.image_path, width=46).grid(row=5, column=0, padx=6, pady=2)
         ttk.Button(src, text="Browse…", command=self._browse_image).grid(row=5, column=1, padx=(0, 6))
-        if self.allow_folder:
-            ttk.Label(src, text="Folder:").grid(row=6, column=0, sticky="w", padx=6)
-            ttk.Entry(src, textvariable=self.folder, width=46).grid(row=7, column=0, padx=6, pady=(2, 6))
-            ttk.Button(src, text="Browse…", command=self._browse_folder).grid(row=7, column=1, padx=(0, 6))
         return entry
 
     def _browse_model(self) -> None:
@@ -596,13 +554,6 @@ class YoloDialog(simpledialog.Dialog):
             self.image_path.set(chosen)
             self.source.set("file")
 
-    def _browse_folder(self) -> None:
-        chosen = filedialog.askdirectory(title="Select image folder", initialdir=self.folder.get() or str(PROJECT_ROOT),
-                                         parent=self)
-        if chosen:
-            self.folder.set(chosen)
-            self.source.set("folder")
-
     def validate(self) -> bool:
         try:
             model = self.model_path.get().strip()
@@ -611,22 +562,17 @@ class YoloDialog(simpledialog.Dialog):
             if not Path(model).is_file() and not Path(model).name.lower().startswith("yolo"):
                 raise ValueError(f"Weights file not found: {model}")
             source = self.source.get()
-            image_path, folder = self.image_path.get().strip(), self.folder.get().strip()
+            image_path = self.image_path.get().strip()
             if source == "canvas" and not self.has_canvas_image:
                 raise ValueError("No image is open — choose an image file instead.")
             if source == "file" and not Path(image_path).is_file():
                 raise ValueError("Choose an existing image file.")
-            if source == "folder":
-                if not Path(folder).is_dir() or not list_images(Path(folder)):
-                    raise ValueError("Choose a folder that contains images.")
             self._settings = YoloSettings(
                 model_path=model,
                 conf=read_number(self.conf, "Confidence threshold", CONF_RANGE),
                 iou=read_number(self.iou, "NMS IoU threshold", IOU_RANGE) if self.show_iou else 0.7,
                 source=source,
                 image_path=image_path,
-                folder=folder,
-                max_images=read_number(self.max_images, "Max images", SAMPLE_RANGE, int) if self.allow_folder else 1,
                 layer_idx=read_number(self.layer, "Layer index", (0, 30), int) if self.show_layer else 16,
                 compare_layers=bool(self.compare_layers.get()) if self.show_layer else False,
             )
@@ -651,13 +597,6 @@ def _single_image(settings: YoloSettings, document: ImageDocument) -> tuple[Imag
         raise ValueError("No image is open on the canvas.")
     path = Path(document.path) if document.path else None
     return document.current.convert("RGB"), path, path.name if path else "Current canvas image"
-
-
-def _sample_folder(settings: YoloSettings) -> list[Path]:
-    images = list_images(Path(settings.folder))
-    if len(images) > settings.max_images:
-        images = sorted(random.Random(0).sample(images, settings.max_images))
-    return images
 
 
 def _count_details(table: dict[str, tuple[int, int | None]]) -> dict[str, str]:
@@ -775,21 +714,17 @@ class CellCountTool(ForensicsTool):
     title = "Cell count"
     category = CATEGORY
     description = (
-        "Count PC / RBC / WBC cells with our YOLO model. On one image: bar chart of predicted vs GT counts. "
-        "On a folder (e.g. the test split): predicted vs GT count per image with MAE and exact-match rate."
+        "Count PC / RBC / WBC cells with our YOLO model in one image: bar chart of predicted vs GT counts."
     )
     requires_image = False
 
     def run(self, parent: tk.Misc, document: ImageDocument) -> ToolResult | None:
         settings = YoloDialog(
             parent, "Cell count (Set 9 extra)", has_canvas_image=document.current is not None,
-            default_model=default_custom_model(), allow_folder=True,
-            default_source="canvas" if document.current is not None else "folder",
+            default_model=default_custom_model(),
         ).result
         if settings is None:
             return None
-        if settings.source == "folder":
-            return self._run_folder(parent, settings)
 
         image, path, source = _single_image(settings, document)
         with ProgressPopup(parent, "Cell count") as progress:
@@ -812,47 +747,6 @@ class CellCountTool(ForensicsTool):
         return ToolResult(
             message="Cell count: " + ", ".join(f"{n} {p}" for n, (p, _) in table.items()),
             image=figure_to_image(figure),
-            details=details,
-        )
-
-    def _run_folder(self, parent: tk.Misc, settings: YoloSettings) -> ToolResult:
-        images = _sample_folder(settings)
-        with ProgressPopup(parent, "Cell count") as progress:
-            model = progress.run("Loading our YOLO model…", lambda: load_yolo_model(settings.model_path))
-            names = model_names(model)
-            gt_counts: dict[str, list[int]] = {n: [] for n in names.values()}
-            pred_counts: dict[str, list[int]] = {n: [] for n in names.values()}
-            n_with_gt = 0
-            for k, path in enumerate(images):
-                image = open_rgb(path)
-                pred, _ = progress.run_step(k, len(images), f"Counting cells in {path.name[:40]}…",
-                                            lambda: predict(model, image, conf=settings.conf))
-                gt = ground_truth_for(path, image, names)
-                if gt is None:
-                    continue
-                n_with_gt += 1
-                pc, gc = pred.counts(), gt.counts()
-                for n in names.values():
-                    pred_counts[n].append(pc.get(n, 0))
-                    gt_counts[n].append(gc.get(n, 0))
-        if not n_with_gt:
-            raise ValueError("No YOLO label files found for these images (expected <split>/labels/<name>.txt).")
-        details: dict[str, Any] = {
-            "Operation": "Cell count on a folder (Set 9)",
-            "Model": Path(settings.model_path).name,
-            "Folder": settings.folder,
-            "Images": f"{n_with_gt} with labels (of {len(images)} sampled)",
-            "Confidence": f"{settings.conf:.2f}",
-        }
-        for n in names.values():
-            g, p = np.array(gt_counts[n]), np.array(pred_counts[n])
-            details[f"  {n}"] = (f"GT {g.sum()} / pred {p.sum()}, MAE {np.abs(g - p).mean():.2f}, "
-                                 f"exact {np.mean(g == p):.0%}")
-        return ToolResult(
-            message=f"Cell count on {n_with_gt} images: "
-                    + ", ".join(f"{n} MAE {np.abs(np.array(gt_counts[n]) - np.array(pred_counts[n])).mean():.2f}"
-                                for n in names.values()),
-            image=figure_to_image(count_scatter_figure(gt_counts, pred_counts, settings.conf)),
             details=details,
         )
 
@@ -945,7 +839,6 @@ __all__ = [
     "detection_scale_layers",
     "activation_map",
     "count_figure",
-    "count_scatter_figure",
     "count_table",
     "default_custom_model",
     "discover_yolo_models",
