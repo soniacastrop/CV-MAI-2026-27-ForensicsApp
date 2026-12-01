@@ -38,6 +38,11 @@ CATEGORY = "Set 11: Segmentation (UNet)"
 
 DEFAULT_SET11_DIR = PROJECT_ROOT / "models" / "set11"
 DEFAULT_MODEL_PATH = DEFAULT_SET11_DIR / "unet_tray_food.pt"
+# One default checkpoint per task, so training one task never overwrites the other.
+DEFAULT_MODEL_PATHS = {
+    "binary": DEFAULT_MODEL_PATH,
+    "multiclass": DEFAULT_SET11_DIR / "unet_tray_food_types.pt",
+}
 DEFAULT_TRAY_DIR = PROJECT_ROOT / "datasets" / "TrayDataset"
 DEFAULT_TEST_DIR = DEFAULT_TRAY_DIR / "XTest"
 MODEL_FILETYPES = [("PyTorch U-Net checkpoint", "*.pt *.pth"), ("All files", "*.*")]
@@ -807,7 +812,8 @@ class TrainDialog(simpledialog.Dialog):
         task.grid(row=1, column=0, sticky="we", pady=(0, 6))
         self.task = tk.StringVar(value="binary")
         for k, (key, label) in enumerate(TASKS.items()):
-            ttk.Radiobutton(task, text=label, value=key, variable=self.task).grid(row=k, column=0, sticky="w", padx=6)
+            ttk.Radiobutton(task, text=label, value=key, variable=self.task,
+                            command=self._task_changed).grid(row=k, column=0, sticky="w", padx=6)
 
         params = ttk.LabelFrame(master, text="Training")
         params.grid(row=2, column=0, sticky="we", pady=(0, 6))
@@ -831,6 +837,12 @@ class TrainDialog(simpledialog.Dialog):
         ttk.Button(out, text="Browse…", command=self._browse_output).grid(row=0, column=1, padx=(0, 6))
         return entry
 
+    def _task_changed(self) -> None:
+        """Switch the output file to the selected task's default (unless the user typed a custom path)."""
+        defaults = {str(p) for p in DEFAULT_MODEL_PATHS.values()}
+        if self.output.get().strip() in defaults:
+            self.output.set(str(DEFAULT_MODEL_PATHS[self.task.get()]))
+
     def _browse_dataset(self) -> None:
         chosen = filedialog.askdirectory(title="Select the TrayDataset folder", parent=self,
                                          initialdir=self.dataset.get() or str(PROJECT_ROOT))
@@ -839,7 +851,8 @@ class TrainDialog(simpledialog.Dialog):
 
     def _browse_output(self) -> None:
         chosen = filedialog.asksaveasfilename(title="Save U-Net checkpoint", parent=self, defaultextension=".pt",
-                                              initialdir=str(DEFAULT_SET11_DIR), initialfile=DEFAULT_MODEL_PATH.name,
+                                              initialdir=str(DEFAULT_SET11_DIR),
+                                              initialfile=DEFAULT_MODEL_PATHS[self.task.get()].name,
                                               filetypes=MODEL_FILETYPES)
         if chosen:
             self.output.set(chosen)
